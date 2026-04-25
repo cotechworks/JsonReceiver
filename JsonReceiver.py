@@ -22,7 +22,11 @@ import tkinter as tk
 from tkinter import scrolledtext
 from tkinter import ttk
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
-from typing import Any
+from typing import Any, Optional
+import socket
+import urllib.request
+import urllib.error
+
 
 # Shared queue for messages from HTTP handler to GUI
 MSG_QUEUE: "queue.Queue[str]" = queue.Queue()
@@ -72,6 +76,47 @@ def run_server(port: int) -> None:
         pass
     finally:
         server.server_close()
+
+
+def get_local_ips() -> list[str]:
+    """Return a sorted list of local IPv4 addresses (non-loopback)."""
+    ips: set[str] = set()
+    # Try hostname resolution
+    try:
+        hostname = socket.gethostname()
+        for res in socket.getaddrinfo(hostname, None):
+            af, _socktype, _proto, _canonname, sa = res
+            if af == socket.AF_INET:
+                ip = sa[0]
+                if not ip.startswith("127."):
+                    ips.add(ip)
+    except Exception:
+        pass
+
+    # UDP trick to get the primary outbound IP
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        # doesn't actually send data
+        s.connect(("8.8.8.8", 80))
+        primary = s.getsockname()[0]
+        s.close()
+        if primary and not primary.startswith("127."):
+            ips.add(primary)
+    except Exception:
+        pass
+
+    return sorted(ips)
+
+
+def get_public_ip(timeout: int = 5) -> Optional[str]:
+    """Query an external service to obtain the public IP. Returns None on failure."""
+    try:
+        with urllib.request.urlopen("https://api.ipify.org?format=text", timeout=timeout) as resp:
+            return resp.read().decode().strip()
+    except urllib.error.URLError:
+        return None
+    except Exception:
+        return None
 
 
 class JSONViewerApp:
@@ -166,6 +211,24 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Simple JSON POST receiver with tkinter display")
     parser.add_argument("--port", type=int, default=8000, help="Port to listen on (default 8000)")
     args = parser.parse_args()
+    # Print local and public IPs on startup
+    try:
+        local_ips = get_local_ips()
+        if local_ips:
+            print("Local IPv4 addresses:")
+            for ip in local_ips:
+                print(f" - {ip}")
+        else:
+            print("Local IPv4 addresses: none found")
+
+        public_ip = get_public_ip()
+        if public_ip:
+            print(f"Public IP: {public_ip}")
+        else:
+            print("Public IP: could not be determined")
+    except Exception:
+        # Do not fail startup for IP lookup issues
+        print("IP lookup failed")
 
     # Start HTTP server in background thread
     server_thread = threading.Thread(target=run_server, args=(args.port,), daemon=True)
